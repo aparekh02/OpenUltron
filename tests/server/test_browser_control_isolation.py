@@ -189,6 +189,10 @@ def test_ultron_brain_default_wiring_includes_optional_modules(monkeypatch) -> N
         NAMES={"desktop_click"},
     )
     monkeypatch.setitem(sys.modules, "ultron.server.desktop_control", fake_desktop)
+    # Pin the Windows module choice so the test means the same on any OS.
+    from ultron.server import platform_tools
+
+    monkeypatch.setattr(platform_tools, "desktop_module", lambda: fake_desktop)
 
     module_names = {m.__name__ for m in ultron_brain._modules()}
     assert "ultron.server.desktop_control" in module_names

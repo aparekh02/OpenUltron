@@ -25,6 +25,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 import webbrowser
@@ -41,6 +43,7 @@ from ultron.core.paths import get_config_dir
 from ultron.server.ultron_safety import _lock, db, looks_secret
 
 logger = logging.getLogger(__name__)
+_MAC = sys.platform == "darwin"
 # httpx logs every request URL at INFO; Telegram URLs contain the bot token.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
@@ -398,10 +401,52 @@ def calendar_events(day: str | None = "today", days: int = 1) -> list[dict[str, 
 # -- screen ------------------------------------------------------------------------
 
 
-def read_screen(question: str) -> str:
-    from PIL import ImageGrab
+def _grab_screen() -> Any:
+    """Screenshot as a PIL image (kept in memory; never uploaded)."""
+    if not _MAC:
+        from PIL import ImageGrab
 
-    img = ImageGrab.grab()
+        return ImageGrab.grab()
+    from PIL import Image
+
+    # screencapture is the reliable path on macOS (ImageGrab can return only
+    # the wallpaper without Screen Recording permission).
+    fd, path = tempfile.mkstemp(suffix=".jpg")
+    os.close(fd)
+    try:
+        r = subprocess.run(
+            ["screencapture", "-x", "-t", "jpg", path],
+            capture_output=True,
+            timeout=20,
+        )
+        if r.returncode != 0 or os.path.getsize(path) == 0:
+            raise RuntimeError(_SCREEN_PERMISSION)
+        with Image.open(path) as im:
+            img = im.convert("RGB")
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    # Without Screen Recording permission macOS still returns an image, but of
+    # just the desktop/menu bar; a nearly single-colour image is the giveaway.
+    lo, hi = img.convert("L").resize((64, 64)).getextrema()
+    if hi - lo < 8:
+        raise RuntimeError(_SCREEN_PERMISSION)
+    return img
+
+
+_SCREEN_PERMISSION = (
+    "macOS didn't let me see the screen. Allow the app running Ultron in System Settings > "
+    "Privacy & Security > Screen Recording, then try again."
+)
+
+
+def read_screen(question: str) -> str:
+    try:
+        img = _grab_screen()
+    except RuntimeError as exc:
+        return str(exc)
     # ponytail: 896 px reads ~5 s warm on a GTX 1650 (1280 px: ~9 s); first use adds model load time.
     img.thumbnail((896, 896))
     buf = io.BytesIO()
@@ -450,9 +495,77 @@ def _tap(vk: int, times: int = 1) -> None:
         ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
 
 
+def _osascript(script: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["osascript", "-e", script], capture_output=True, text=True, timeout=15
+    )
+
+
+_MAC_PLAYERS = ("Spotify", "Music")
+_MAC_PLAYER_CMD = {
+    "play_pause": "playpause",
+    "next": "next track",
+    "previous": "previous track",
+    "stop": "pause",
+}
+
+
+def _mac_player() -> str | None:
+    """The music app that's running (Spotify first), or None."""
+    for app in _MAC_PLAYERS:
+        r = _osascript(f'application "{app}" is running')
+        if r.stdout.strip() == "true":
+            return app
+    return None
+
+
+def _mac_media(action: str, level: Any = None) -> str:
+    """media_control on macOS: system volume via AppleScript, playback via the player."""
+    if action == "set_volume":
+        lvl = max(0, min(int(level or 0), 100))
+        _osascript(f"set volume output volume {lvl} without output muted")
+        return f"Volume set to {lvl}%."
+    if action in ("volume_up", "volume_down"):
+        r = _osascript("output volume of (get volume settings)")
+        try:
+            cur = int(r.stdout.strip())
+        except ValueError:
+            cur = 50
+        new = max(0, min(cur + (10 if action == "volume_up" else -10), 100))
+        _osascript(f"set volume output volume {new} without output muted")
+        return f"Volume {'up' if action.endswith('up') else 'down'} to {new}%."
+    if action == "mute":
+        _osascript(
+            "set volume output muted (not (output muted of (get volume settings)))"
+        )
+        return "Toggled mute."
+    if action in _MAC_PLAYER_CMD:
+        app = _mac_player()
+        if app is None:
+            return "No music app is playing. Open Spotify or Music first."
+        _osascript(f'tell application "{app}" to {_MAC_PLAYER_CMD[action]}')
+        return f"Done: {action.replace('_', ' ')} in {app}."
+    return f"Unknown media action {action}."
+
+
+def _open_path(path: str) -> None:
+    """Open a file with its default app."""
+    if _MAC:
+        subprocess.run(["open", path], check=False, timeout=15)
+    else:
+        os.startfile(path)  # noqa: S606 -- callers only pass vetted/approved files
+
+
 # -- files ---------------------------------------------------------------------------
 _HOME = Path.home()
-_FOLDERS = ["Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music"]
+_FOLDERS = [
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Pictures",
+    "Movies" if _MAC else "Videos",
+    "Music",
+]
 _SKIP_DIRS = {
     "node_modules",
     ".git",
@@ -491,6 +604,18 @@ _RISKY_EXT = {
     ".url",
     ".iso",
     ".img",
+    # macOS: apps, installers and scripts
+    ".app",
+    ".command",
+    ".sh",
+    ".zsh",
+    ".pkg",
+    ".mpkg",
+    ".dmg",
+    ".scpt",
+    ".applescript",
+    ".workflow",
+    ".terminal",
 }
 _LAST_FILES: list[Path] = []
 
@@ -547,6 +672,11 @@ def _show(p: Path) -> str:
 
 
 def _clipboard() -> str:
+    if _MAC:
+        r = subprocess.run(
+            ["pbpaste"], capture_output=True, text=True, encoding="utf-8", timeout=10
+        )
+        return (r.stdout or "").strip()
     r = subprocess.run(
         [
             "powershell",
@@ -711,6 +841,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "media_control":
         action = str(args.get("action", "")).lower().replace(" ", "_").replace("-", "_")
+        if _MAC:
+            return _mac_media(action, args.get("level"))
         if action == "set_volume":
             level = max(0, min(int(args.get("level") or 0), 100))
             _tap(_VK["volume_down"], 50)  # to 0, then up in 2% steps
@@ -726,6 +858,21 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "set_brightness":
         level = max(0, min(int(args.get("level") or 0), 100))
+        if _MAC:
+            tool = shutil.which("brightness")  # `brew install brightness`
+            if tool is None:
+                return (
+                    "I can't change brightness on this Mac yet: install the free "
+                    "'brightness' tool (brew install brightness), or use the brightness keys."
+                )
+            r = subprocess.run(
+                [tool, f"{level / 100:.2f}"], capture_output=True, text=True, timeout=15
+            )
+            return (
+                f"Brightness set to {level}%."
+                if r.returncode == 0
+                else "This screen doesn't allow brightness control."
+            )
         r = subprocess.run(
             [
                 "powershell",
@@ -794,7 +941,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 "action": "open_file",
                 "args": {"path": str(p)},
             }
-        os.startfile(str(p))  # noqa: S606 -- a non-executable file the user searched for
+        _open_path(str(p))  # a non-executable file the user searched for
         return f"Opened {p.name}."
 
     if name == "read_clipboard":
@@ -804,6 +951,14 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         return _untrusted("the clipboard", text or "(the clipboard has no text)")
 
     if name == "lock_pc":
+        if _MAC:
+            # Ctrl+Cmd+Q is the system "Lock Screen" shortcut; needs Accessibility.
+            r = _osascript(
+                'tell application "System Events" to keystroke "q" using {control down, command down}'
+            )
+            if r.returncode != 0:
+                subprocess.run(["pmset", "displaysleepnow"], check=False, timeout=10)
+            return "Mac locked."
         ctypes.windll.user32.LockWorkStation()
         return "PC locked."
 
@@ -828,7 +983,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 def execute(action: str, args: dict[str, Any]) -> str:
     """Run an action the user approved."""
     if action == "open_file":
-        os.startfile(args["path"])  # noqa: S606 -- approved by the user
+        _open_path(args["path"])  # approved by the user
         return f"Opened {Path(args['path']).name}."
     if action == "move_file":
         src = Path(args["path"])
@@ -837,6 +992,16 @@ def execute(action: str, args: dict[str, Any]) -> str:
             return f"{dest.name} already exists in {args['to']}; I didn't overwrite it."
         shutil.move(str(src), str(dest))
         return f"Moved {src.name} to {args['to']}."
+    if action == "power" and _MAC:
+        if args["action"] == "sleep":
+            subprocess.Popen(["pmset", "sleepnow"])
+            return "Going to sleep."
+        verb = "restart" if args["action"] == "restart" else "shut down"
+        # System Events asks apps to quit normally (they can still prompt to save).
+        subprocess.Popen(
+            ["osascript", "-e", f'tell application "System Events" to {verb}']
+        )
+        return f"Okay, {args['action']} now."
     if action == "power":
         cmd = {
             "sleep": ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"],

@@ -21,11 +21,12 @@ from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import parseaddr
+from pathlib import Path
 from typing import Any
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ultron.server.ultron_safety import log_action, recent_actions, redact
@@ -385,15 +386,20 @@ def _modules() -> tuple[Any, ...]:
     from ultron.server import (
         assistant_tools,
         browser_control,
-        pc_control,
+        coding,
+        platform_tools,
         sentinel_mode,
     )
 
-    modules: list[Any] = [pc_control, browser_control, assistant_tools, sentinel_mode]
+    modules: list[Any] = [
+        platform_tools.pc_module(),
+        browser_control,
+        assistant_tools,
+        sentinel_mode,
+        coding,
+    ]
     if desktop_control_enabled():
-        from ultron.server import desktop_control
-
-        modules.insert(2, desktop_control)
+        modules.insert(2, platform_tools.desktop_module())
     if _bugbounty_enabled():
         from ultron.server import bugbounty
 
@@ -827,6 +833,14 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
 
 def _instant(conv: str, said: str) -> str | None:
     text = _FILLER.sub("", said.strip())
+    from ultron.server import coding
+
+    build = coding.intent(text)
+    if (
+        build is not None
+    ):  # "build X in folder Y": no need for a small model to pick the tool
+        result = _run_tool(conv, "build_code", build, said)
+        return _announce(_DRAFTS[conv]) if conv in _DRAFTS else result
     for pat, act in _INSTANT:
         m = pat.fullmatch(text)
         if not m:
@@ -836,16 +850,19 @@ def _instant(conv: str, said: str) -> str | None:
             return out
         name, args = out
         if name == "open_app":
-            from ultron.server import pc_control
+            from ultron.server import platform_tools
 
+            pc = platform_tools.pc_module()
             key = args["name"].lower()
             # Only well-known apps; anything else ("open wikipedia and press F12") needs the model.
-            if (
-                key not in pc_control._ALIASES
-                and key not in pc_control._start_menu_shortcuts()
-            ):
+            if pc.__name__.endswith("mac_control"):
+                if pc.resolve_app(key) is None:
+                    return None
+            elif key not in pc._ALIASES and key not in pc._start_menu_shortcuts():
                 return None
         result = _run_tool(conv, name, args, said)
+        if conv in _DRAFTS:
+            return _announce(_DRAFTS[conv])
         return _FINAL.pop(conv, result)  # read_screen's private answer
     return None
 
@@ -954,6 +971,8 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     quick = _instant(conv, last)
     if quick is not None:
         yield quick
+        if conv in _DRAFTS:
+            yield {"type": "confirm"}
         return
 
     from ultron.server import assistant_tools
@@ -1080,6 +1099,8 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
             # Read the draft back from code, not the model: what the user
             # approves is exactly what would be sent (no paraphrased recipient).
             yield (" " if shown else "") + _announce(_DRAFTS[conv])
+            # Lets a UI offer Approve / Deny buttons; they just send "yes" / "no".
+            yield {"type": "confirm"}
             return
         if conv in _FINAL:
             yield (" " if shown else "") + _FINAL.pop(conv)
@@ -1145,6 +1166,19 @@ _ALLOWED_ORIGINS = {
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 
 
+def _own_origins(request: Request) -> set[str]:
+    """This server's own origins (pages it serves itself, e.g. the Mac popup).
+
+    The port comes from the socket the server listens on, not from a header,
+    so a DNS-rebinding page (Origin http://evil.example:8000) never matches.
+    """
+    server = request.scope.get("server") or (None, None)
+    port = server[1] if len(server) > 1 else None
+    if not port:
+        return set()
+    return {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+
+
 def _check(request: Request, json_body: bool = False) -> None:
     """CSRF + DNS-rebinding guard for every Ultron route.
 
@@ -1154,7 +1188,11 @@ def _check(request: Request, json_body: bool = False) -> None:
     log, reminders or app usage.
     """
     origin = request.headers.get("origin")
-    if origin is not None and origin not in _ALLOWED_ORIGINS:
+    if (
+        origin is not None
+        and origin not in _ALLOWED_ORIGINS
+        and origin not in _own_origins(request)
+    ):
         raise HTTPException(status_code=403, detail="Origin not allowed")
     host = (request.headers.get("host") or "").lower()
     host = host[: host.find("]") + 1] if host.startswith("[") else host.split(":")[0]
@@ -1164,6 +1202,38 @@ def _check(request: Request, json_body: bool = False) -> None:
         "application/json"
     ):
         raise HTTPException(status_code=415, detail="JSON required")
+
+
+_POPUP_HTML = Path(__file__).with_name("popup") / "popup.html"
+
+
+@ultron_router.get("/ultron/popup")
+def ultron_popup(request: Request) -> HTMLResponse:
+    """The ⌥Space quick-ask panel shown by the macOS menu-bar app."""
+    _check(request)
+    return HTMLResponse(
+        _POPUP_HTML.read_text(encoding="utf-8"),
+        headers={
+            "Cache-Control": "no-store",
+            # Self-contained page: its own inline script/style, API calls to
+            # this server only, no third-party loads.
+            "Content-Security-Policy": (
+                "default-src 'none'; script-src 'unsafe-inline'; "
+                "style-src 'unsafe-inline'; connect-src 'self'; "
+                "media-src 'self' blob:; img-src 'self' data:; "
+                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            ),
+        },
+    )
+
+
+@ultron_router.get("/v1/ultron/code/jobs")
+def ultron_code_jobs(request: Request) -> dict[str, Any]:
+    """Coding jobs (TrueForge) with their live steps, for the popup / HUD."""
+    _check(request)
+    from ultron.server import coding_harness
+
+    return {"jobs": coding_harness.jobs(10)}
 
 
 @ultron_router.get("/v1/ultron/apps")
