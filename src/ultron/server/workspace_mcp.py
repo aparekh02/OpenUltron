@@ -25,7 +25,9 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -56,7 +58,7 @@ _DENY = re.compile(
     r"\bmkfs|\bdd\s+if=|:\(\)\s*\{|"  # disks, fork bomb
     r"\b(curl|wget)\b[^|]*\|\s*(ba|z)?sh\b|"  # pipe download to shell
     r"\bgit\s+push\b|\bssh\b|\bscp\b|\brsync\b.*:|"  # leaving the machine
-    r"\blaunchctl\b|\bosascript\b|\bdefaults\s+write\b|\bcrontab\b|"
+    r"\bp?kill(all)?\b|\bxargs\b[^|;]*\bkill\b|\blaunchctl\b|\bosascript\b|\bdefaults\s+write\b|\bcrontab\b|"
     r"\bchmod\s+-R\s+[0-7]*\s+/|\bchown\b|\bshutdown\b|\breboot\b|\bkillall\b|"
     r"\.ssh\b|\.aws\b|\.openjarvis\b|cloud-keys|\.[\w-]+\.key\b|Keychains)",
     re.I,
@@ -130,7 +132,8 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Run a shell command in the project folder (e.g. 'python3 main.py', 'npm install', "
             "'git init && git add -A && git commit -m init', 'pytest -q'). Returns exit code and output. "
-            "No sudo, no network pushes."
+            "Anything it starts is stopped when the command ends, so test a server in ONE command: "
+            "'python3 app.py & sleep 2; curl -s localhost:8000'. No sudo, no kill/pkill, no pushes."
         ),
         "inputSchema": {
             "type": "object",
@@ -271,26 +274,32 @@ def _run(root: Path, command: str, timeout: int = 120) -> str:
             "That command is blocked by Ultron's safety rules (outside the project or risky)"
         )
     timeout = max(5, min(int(timeout or 120), 600))
-    try:
-        r = subprocess.run(  # noqa: S602 -- the agent's shell, jailed by cwd/denylist; user approved the job
+    # Own process group + output to a file (not pipes): background children
+    # ("python3 app.py &") can't hang the call, and the whole group is killed
+    # when the command ends, so nothing the agent starts outlives the call.
+    with tempfile.TemporaryFile() as out_f:
+        proc = subprocess.Popen(  # noqa: S603 -- the agent's shell, jailed by cwd/denylist; user approved the job
             ["/bin/bash", "-c", command],
             cwd=root,
             env=_clean_env(root),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
+            stdout=out_f,
+            stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
+            start_new_session=True,
         )
-        out = (r.stdout or "") + (("\n[stderr]\n" + r.stderr) if r.stderr else "")
-        code = r.returncode
-    except subprocess.TimeoutExpired as exc:
-        out = (
-            (exc.stdout or b"").decode(errors="replace")
-            if isinstance(exc.stdout, bytes)
-            else (exc.stdout or "")
-        )
-        out += f"\n[timed out after {timeout}s]"
-        code = -1
+        try:
+            code = proc.wait(timeout=timeout)
+            note = ""
+        except subprocess.TimeoutExpired:
+            code, note = -1, f"\n[timed out after {timeout}s]"
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            proc.wait()
+        out_f.seek(0)
+        out = out_f.read().decode("utf-8", errors="replace") + note
     if len(out) > MAX_OUTPUT:
         out = "[...output trimmed...]\n" + out[-MAX_OUTPUT:]
     return f"exit code {code}\n{out.strip()}"

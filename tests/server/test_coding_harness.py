@@ -121,6 +121,10 @@ def test_run_command_in_root_with_clean_env(tmp_path, monkeypatch):
         "git push origin main",
         "cat ~/.ssh/id_rsa",
         "osascript -e 'x'",
+        "pkill -9 python3",
+        "kill -9 1234",
+        "killall Finder",
+        "lsof -ti:5000 | xargs kill -9",
     ],
 )
 def test_dangerous_commands_blocked(tmp_path, cmd):
@@ -257,3 +261,20 @@ def test_popup_served_with_csp_and_own_origin_allowed():
         },
     )
     assert bad.status_code == 403
+
+
+def test_background_processes_die_with_the_command(tmp_path):
+    root = tmp_path.resolve()
+    out = call_tool(
+        root,
+        "run_command",
+        {"command": "(sleep 30; touch survived) & echo started", "timeout": 10},
+    )
+    assert out.startswith("exit code 0") and "started" in out
+    import time
+
+    time.sleep(1.5)
+    assert not (root / "survived").exists()
+    assert "exit code -1" in call_tool(
+        root, "run_command", {"command": "sleep 20", "timeout": 5}
+    )
