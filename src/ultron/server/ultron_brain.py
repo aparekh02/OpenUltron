@@ -335,7 +335,11 @@ _GUARD_DESKTOP = (
 _GUARD_CORE_TOOLS = (
     "You also have memory (remember, recall, forget), reminders (set_reminder, list_reminders, cancel_reminder), "
     "Google Calendar (calendar_events, add_calendar_event), morning_brief, read_screen (private, local), "
-    "media_control, set_brightness, files (find_files, open_file, move_file), read_clipboard, lock_pc and power. "
+    "media_control, set_brightness, read_clipboard, lock_pc and power. "
+    "Files and folders anywhere on the Mac: open_path (a file in its app or a folder in Finder), "
+    "reveal_in_finder, list_folder, search_files, file_info, read_file, write_file, edit_file, make_folder, "
+    "move_path (also renames), copy_path and delete_path (to the Trash). Paths look like '~/Desktop/notes.txt' "
+    "or 'Downloads'; a number from the last list_folder/search_files result also works. "
 )
 _GUARD_BUGBOUNTY = (
     "For authorized bug-bounty work you have bugbounty_scope (start/show a session for a program the user is "
@@ -387,6 +391,7 @@ def _modules() -> tuple[Any, ...]:
         assistant_tools,
         browser_control,
         coding,
+        file_tools,
         platform_tools,
         sentinel_mode,
     )
@@ -397,6 +402,7 @@ def _modules() -> tuple[Any, ...]:
         assistant_tools,
         sentinel_mode,
         coding,
+        file_tools,
     ]
     if desktop_control_enabled():
         modules.insert(2, platform_tools.desktop_module())
@@ -877,6 +883,14 @@ def _instant(conv: str, said: str) -> str | None:
         build is not None
     ):  # "build X in folder Y": no need for a small model to pick the tool
         result = _run_tool(conv, "build_code", build, said)
+        return _announce(_DRAFTS[conv]) if conv in _DRAFTS else result
+    from ultron.server import file_tools
+
+    op = file_tools.instant(text)
+    if (
+        op is not None
+    ):  # "open my downloads folder", "copy ~/a.txt to documents", "delete ~/x"
+        result = _run_tool(conv, op[0], op[1], said)
         return _announce(_DRAFTS[conv]) if conv in _DRAFTS else result
     for pat, act in _INSTANT:
         m = pat.fullmatch(text)

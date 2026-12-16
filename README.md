@@ -235,6 +235,7 @@ macos/build.sh          # builds and installs ~/Applications/Ultron.app, then la
 - Menu bar icon → **Start at Login**, Restart Server, Show Server Log, Quit.
 - The app reads the repo's `.env` (e.g. `OLLAMA_HOST`) and runs `.venv/bin/ultron serve` on `127.0.0.1` only. Log: `~/.openjarvis/macos-server.log`.
 - On macOS, Ultron's computer control (open/quit apps, volume, media, clipboard, lock/sleep, clicking and typing in other apps, "what's on my screen") uses AppleScript and `screencapture`. Grant **Accessibility**, **Automation** and, for screen reading, **Screen Recording** to Ultron in System Settings → Privacy & Security when macOS asks.
+- **Files and folders, anywhere on the Mac:** "open my downloads folder", "what's in ~/projects", "read ~/Desktop/notes.txt", "create a file todo.txt on my desktop that says ...", "replace milk with eggs in ...", "rename ... to ...", "copy/move ... to documents", "make a folder called ...", "delete ..." (always to the **Trash**, never `rm`), "show ... in Finder", and Spotlight search by name or contents. Plain commands with a clear path skip the model and run instantly. Without full access, deleting, overwriting, moving and running scripts ask first and secrets files (`.env`, keys, `~/.ssh`) aren't read; with `ULTRON_CODE_FULL_ACCESS=1` everything runs right away. `/`, your home folder and top-level system folders can never be moved or deleted.
 
 ### Coding agent (TrueForge)
 
