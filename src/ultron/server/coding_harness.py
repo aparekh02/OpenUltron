@@ -61,8 +61,9 @@ How to work:
 2. Plan briefly, then build it for real: write complete, working files, never placeholders or "TODO" stubs.
 3. Verify: run it or its tests with run_command (e.g. python3 main.py, node index.js, npm test, pytest -q) and fix errors until it works.
 4. Keep a short README.md with how to run it.
-5. If the folder is a git repo (or you created one with git init), commit your work with a clear message. Never push.
-6. Finish with a 2-4 sentence summary: what you built, the files, and how to run it.
+5. Web pages (HTML/CSS/JS) don't need a server: just write the files. Ports 8000, 8790 and 5173-5182 belong to Ultron; never use them.
+6. If the folder is a git repo (or you created one with git init), commit your work with a clear message. Never push.
+7. Finish with a 2-4 sentence summary: what you built, the files, and how to run it.
 
 Rules: stay inside the project folder; no sudo; don't ask questions - make sensible choices and state them in the summary."""
 
@@ -479,7 +480,9 @@ def _run_job(job: dict[str, Any]) -> None:
         job["summary"] = summary.strip() or "Finished."
         job["status"] = "done"
     except Exception as exc:
-        if "iteration limit" in str(exc).lower() and job["files"]:
+        if job["files"] and re.search(
+            r"iteration limit|time limit|execution-timeout", str(exc), re.I
+        ):
             # Small models often keep "checking" after the work is done.
             job["status"] = "done"
             last = next(
@@ -488,7 +491,7 @@ def _run_job(job: dict[str, Any]) -> None:
             job["summary"] = last or (
                 "Built it. Files: " + ", ".join(job["files"][:12]) + "."
             )
-            _step(job, "info", "Stopped at the step limit after writing the files")
+            _step(job, "info", f"Stopped ({exc}) after writing the files")
         else:
             logger.warning("coding job %s failed: %s", job["id"], exc)
             job["status"] = "error"
@@ -543,6 +546,9 @@ def _turn(job: dict[str, Any], folder: Path) -> str:
         job["session"] = sid
         body = {"input": [{"type": "user.message", "content": prompt}], "stream": True}
         final, text, turn_id = "", "", None
+        deadline = job["started"] + 60 * float(
+            os.environ.get("ULTRON_CODE_MAX_MINUTES", "15")
+        )
         with c.stream(
             "POST", f"/api/v1/sessions/{sid}/turns", json=body, headers=headers
         ) as r:
@@ -552,6 +558,9 @@ def _turn(job: dict[str, Any], folder: Path) -> str:
                 return _turn(job, folder)
             r.raise_for_status()
             for line in r.iter_lines():
+                if time.time() > deadline:
+                    c.post(f"/api/v1/sessions/{sid}/cancel")
+                    raise RuntimeError("time limit reached")
                 if not line.startswith("data:"):
                     continue
                 try:

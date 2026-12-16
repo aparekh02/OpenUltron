@@ -138,7 +138,6 @@ def create_webhook_router(
         )
 
         def _handle_twilio() -> None:
-
             # Send ack via Twilio API
             try:
                 from twilio.rest import Client

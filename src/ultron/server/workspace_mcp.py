@@ -27,6 +27,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -265,11 +266,99 @@ def _clean_env(root: Path) -> dict[str, str]:
     }
 
 
+_SECRETS = [
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".openjarvis",
+    ".config/gh",
+    ".netrc",
+    ".git-credentials",
+    "Library/Keychains",
+    ".docker/config.json",
+    ".kube",
+]
+_CACHES = [
+    ".npm",
+    ".cache",
+    "Library/Caches",
+    ".cargo",
+    ".rustup",
+    ".bun",
+    ".pnpm-store",
+    ".yarn",
+    "go",
+    ".gradle",
+    ".m2",
+    "Library/pnpm",
+    ".local/share/uv",
+    ".deno",
+]
+
+
+def _reserved_ports() -> list[int]:
+    """Ultron's own services: the agent must not drive them (e.g. approve a held action)."""
+    ports = {
+        int(os.environ.get("ULTRON_API_PORT", "8000")),
+        coding_harness.port(),
+        20128,
+        11434,
+    }
+    ports.update(range(5173, 5183))  # HUD
+    return sorted(ports)
+
+
+def _sb(s: str) -> str:
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def sandbox_profile(root: Path) -> str:
+    """macOS Seatbelt profile: writes only in the project (+ caches/tmp), no secret
+    reads, no connections to Ultron's local services. Kernel-enforced."""
+    home = str(Path.home().resolve())
+    repo_env = str(Path(__file__).resolve().parents[3] / ".env")
+    writable = [str(root), "/private/tmp", "/private/var/folders", "/dev"] + [
+        f"{home}/{c}" for c in _CACHES
+    ]
+    lines = [
+        "(version 1)",
+        "(allow default)",
+        "(deny network-outbound "
+        + " ".join(f'(remote ip "localhost:{p}")' for p in _reserved_ports())
+        + ")",
+        f'(deny file-write* (subpath {_sb(home)}) (subpath "/Applications") (subpath "/Library"))',
+        "(allow file-write* " + " ".join(f"(subpath {_sb(w)})" for w in writable) + ")",
+        "(deny file-read* "
+        + " ".join(f"(subpath {_sb(home + '/' + x)})" for x in _SECRETS)
+        + f" (literal {_sb(repo_env)})"
+        + f' (regex #"^{re.escape(home)}/\\.[^/]+\\.key$"))',
+    ]
+    return "\n".join(lines)
+
+
+def _argv(root: Path, command: str) -> list[str]:
+    if sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists():
+        return [
+            "/usr/bin/sandbox-exec",
+            "-p",
+            sandbox_profile(root),
+            "/bin/bash",
+            "-c",
+            command,
+        ]
+    return ["/bin/bash", "-c", command]  # elsewhere: cwd + denylist + clean env only
+
+
 def _run(root: Path, command: str, timeout: int = 120) -> str:
     command = (command or "").strip()
     if not command:
         raise ToolError("Empty command")
-    if _DENY.search(command):
+    if _DENY.search(command) or re.search(
+        r"(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])\s*:\s*("
+        + "|".join(map(str, _reserved_ports()))
+        + r")\b",
+        command,
+    ):
         raise ToolError(
             "That command is blocked by Ultron's safety rules (outside the project or risky)"
         )
@@ -279,7 +368,7 @@ def _run(root: Path, command: str, timeout: int = 120) -> str:
     # when the command ends, so nothing the agent starts outlives the call.
     with tempfile.TemporaryFile() as out_f:
         proc = subprocess.Popen(  # noqa: S603 -- the agent's shell, jailed by cwd/denylist; user approved the job
-            ["/bin/bash", "-c", command],
+            _argv(root, command),
             cwd=root,
             env=_clean_env(root),
             stdout=out_f,

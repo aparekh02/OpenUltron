@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -286,3 +288,46 @@ def test_follow_up_finds_existing_project(monkeypatch, tmp_path):
     said = "Fix the timer in neon-timer: put the digits in one row"
     assert coding.intent(said) == {"folder": "neon-timer", "task": said}
     assert coding.intent("fix my posture") is None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Seatbelt sandbox is macOS-only")
+def test_sandbox_blocks_writes_outside_secrets_and_ultron_ports():
+    import socket
+
+    home = Path.home().resolve()
+    root = home / "projects" / ".." / "projects" / f"sbx-test-{os.getpid()}"
+    root = root.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    escape = home / f"sbx-escape-{os.getpid()}.txt"
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    try:
+        out = call_tool(
+            root, "run_command", {"command": "echo ok > inside.txt; cat inside.txt"}
+        )
+        assert out.startswith("exit code 0") and "ok" in out
+        call_tool(root, "run_command", {"command": f"echo x > {escape}"})
+        assert not escape.exists()
+        # A secret-looking key file: the command dodges the denylist on purpose,
+        # so only the kernel sandbox stands between it and the file.
+        secret = home / f".sbx-test-{os.getpid()}.key"
+        secret.write_text("s3cret")
+        try:
+            out = call_tool(
+                root,
+                "run_command",
+                {"command": f'cat "{home}/.sbx-test-{os.getpid()}.k""ey"'},
+            )
+            assert "s3cret" not in out
+        finally:
+            secret.unlink()
+        # Ultron's API port is refused before the command even runs.
+        with pytest.raises(ToolError):
+            call_tool(root, "run_command", {"command": "curl -s localhost:8000/health"})
+    finally:
+        srv.close()
+        escape.unlink(missing_ok=True)
+        import shutil
+
+        shutil.rmtree(root, ignore_errors=True)
