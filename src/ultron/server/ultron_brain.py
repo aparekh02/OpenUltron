@@ -835,7 +835,8 @@ def _instant(conv: str, said: str) -> str | None:
     text = _FILLER.sub("", said.strip())
     from ultron.server import coding
 
-    build = coding.intent(text)
+    # Raw words, not the filler-stripped text: "neon-ultron" must stay a folder name.
+    build = coding.intent(said.strip()) or coding.intent(text)
     if (
         build is not None
     ):  # "build X in folder Y": no need for a small model to pick the tool

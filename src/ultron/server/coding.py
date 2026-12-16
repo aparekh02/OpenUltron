@@ -130,11 +130,31 @@ _INTENT = re.compile(
 )
 
 
+_VERB = re.compile(_INTENT.pattern.split(r"\b(?P<what>")[0] + r"\b", re.I)
+
+
+def _follow_up(said: str) -> dict[str, str] | None:
+    """'fix the timer in neon-timer: one row please' -> an existing project folder."""
+    if not _VERB.match(said):
+        return None
+    root = h.code_root()
+    try:
+        names = {p.name.lower(): p.name for p in root.iterdir() if p.is_dir()}
+    except OSError:
+        return None
+    for tok in re.findall(r"[\w][\w.-]*", said):
+        name = names.get(tok.lower().rstrip("."))
+        if name and ("-" in name or "_" in name or len(name) >= 5):
+            return {"folder": name, "task": said.strip()}
+    return None
+
+
 def intent(said: str) -> dict[str, str] | None:
     """'build a snake game in ~/projects/snake' -> {folder, task}; None if not a coding ask."""
-    m = _INTENT.fullmatch((said or "").strip())
+    said = (said or "").strip()
+    m = _INTENT.fullmatch(said)
     if not m or len(m.group("what").split()) < 1:
-        return None
+        return _follow_up(said)
     folder = m.group("folder").rstrip(".")
     if folder.lower() in {
         "python",

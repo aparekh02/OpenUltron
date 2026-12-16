@@ -278,3 +278,11 @@ def test_background_processes_die_with_the_command(tmp_path):
     assert "exit code -1" in call_tool(
         root, "run_command", {"command": "sleep 20", "timeout": 5}
     )
+
+
+def test_follow_up_finds_existing_project(monkeypatch, tmp_path):
+    (tmp_path / "neon-timer").mkdir()
+    monkeypatch.setenv("ULTRON_CODE_ROOT", str(tmp_path))
+    said = "Fix the timer in neon-timer: put the digits in one row"
+    assert coding.intent(said) == {"folder": "neon-timer", "task": said}
+    assert coding.intent("fix my posture") is None

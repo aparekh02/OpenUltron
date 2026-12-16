@@ -11,6 +11,8 @@ final class Server {
     let port: Int
     private var child: Process?
     private var stopping = false
+    private var launching = false
+    private var watchdog: DispatchSourceTimer?
     private let logURL: URL
 
     init(repo: URL) {
@@ -58,11 +60,25 @@ final class Server {
 
     func start() {
         stopping = false
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard let self else { return }
-            if self.healthy() { return }  // someone already runs it: reuse
-            self.launch()
+        DispatchQueue.global(qos: .utility).async { [weak self] in self?.ensure() }
+        if watchdog == nil {
+            // Also covers a server we reused (started by hand or by an older
+            // app instance): if it ever goes away, start our own.
+            let t = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+            t.schedule(deadline: .now() + 10, repeating: 5)
+            t.setEventHandler { [weak self] in self?.ensure() }
+            t.resume()
+            watchdog = t
         }
+    }
+
+    private func ensure() {
+        guard !stopping, !launching else { return }
+        if let c = child, c.isRunning { return }
+        if healthy() { return }  // someone already runs it: reuse
+        launching = true
+        defer { launching = false }
+        launch()
     }
 
     private func launch() {
@@ -93,8 +109,7 @@ final class Server {
         }
         p.terminationHandler = { [weak self] proc in
             guard let self, !self.stopping else { return }
-            self.log("Server exited (\(proc.terminationStatus)); restarting in 3 s")
-            DispatchQueue.global().asyncAfter(deadline: .now() + 3) { self.start() }
+            self.log("Server exited (\(proc.terminationStatus)); the watchdog restarts it")
         }
         do {
             try p.run()
@@ -107,6 +122,8 @@ final class Server {
 
     func stop() {
         stopping = true
+        watchdog?.cancel()
+        watchdog = nil
         guard let p = child, p.isRunning else { return }
         p.terminate()
         DispatchQueue.global().asyncAfter(deadline: .now() + 4) {
