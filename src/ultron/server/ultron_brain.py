@@ -417,14 +417,39 @@ def persona(text: str) -> str:
     return OmniRouteEngine._persona(text)
 
 
-def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
+# When OmniRoute (the cloud router) isn't running, skip it for a minute instead
+# of paying a failed connection on every request.
+_CLOUD_DOWN_UNTIL = 0.0
+
+
+def _cloud_ok() -> bool:
+    return time.time() >= _CLOUD_DOWN_UNTIL
+
+
+def _cloud_failed() -> None:
+    global _CLOUD_DOWN_UNTIL
+    _CLOUD_DOWN_UNTIL = time.time() + 60
+
+
+def _local_body(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
+    # The local model gets the same tools as the cloud brain (qwen3.5 calls
+    # them fine) and no hidden reasoning: it would eat the token budget and
+    # leave an empty reply.
+    body: dict[str, Any] = {
+        "model": LOCAL_MODEL,
+        "messages": messages,
+        "max_tokens": 700,
+        "reasoning_effort": "none",
+    }
+    if tools:
+        body["tools"] = _tools()
+    return body
+
+
+def _local(messages: list[dict[str, Any]], tools: bool = False) -> dict[str, Any]:
     r = httpx.post(
         f"{LOCAL_URL}/v1/chat/completions",
-        json={
-            "model": LOCAL_MODEL,
-            "messages": [m for m in messages if m.get("role") != "tool"],
-            "max_tokens": 700,
-        },
+        json=_local_body(messages, tools),
         timeout=120,
     )
     r.raise_for_status()
@@ -441,77 +466,88 @@ def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
     }
     if tools:
         body["tools"] = _tools()
-    try:
-        r = httpx.post(f"{OMNIROUTE}/v1/chat/completions", json=body, timeout=60)
-        r.raise_for_status()
-        return r.json()["choices"][0]["message"]
-    except Exception as exc:
-        logger.warning(
-            "Cloud brain failed (%s); using local %s without tools", exc, LOCAL_MODEL
-        )
-        return _local(messages)
-
-
-def _chat_stream(messages: list[dict[str, Any]]):  # -> Generator[str, None, dict]
-    """Streamed completion with tools: yields text deltas, returns the full
-    message (content + tool_calls). Local model if the cloud fails first."""
-    body = {
-        "model": CLOUD_MODEL,
-        "messages": messages,
-        "max_tokens": 700,
-        "reasoning_effort": "none",
-        "stream": True,
-        "tools": _tools(),
-    }
-    content, calls = "", {}
-    try:
-        with httpx.stream(
-            "POST", f"{OMNIROUTE}/v1/chat/completions", json=body, timeout=60
-        ) as r:
+    if _cloud_ok():
+        try:
+            r = httpx.post(f"{OMNIROUTE}/v1/chat/completions", json=body, timeout=60)
             r.raise_for_status()
-            for line in r.iter_lines():
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                choice = (json.loads(data).get("choices") or [{}])[0]
-                delta = choice.get("delta") or choice.get("message") or {}
-                if delta.get("content"):
-                    content += delta["content"]
-                    yield delta["content"]
-                for tc in delta.get("tool_calls") or []:
-                    slot = calls.setdefault(
-                        tc.get("index", len(calls)),
-                        {
-                            "id": "",
-                            "type": "function",
-                            "function": {"name": "", "arguments": ""},
-                        },
-                    )
-                    fn = tc.get("function") or {}
-                    slot["id"] = tc.get("id") or slot["id"]
-                    slot["function"]["name"] = (
-                        slot["function"]["name"] or fn.get("name") or ""
-                    )
-                    slot["function"]["arguments"] += fn.get("arguments") or ""
-    except Exception as exc:
-        if content or calls:
-            raise
-        logger.warning(
-            "Cloud brain stream failed (%s); using local %s without tools",
-            exc,
-            LOCAL_MODEL,
-        )
-        msg = _local(messages)
-        if msg.get("content"):
-            yield msg["content"]
-        return msg
+            return r.json()["choices"][0]["message"]
+        except Exception as exc:
+            _cloud_failed()
+            logger.warning("Cloud brain failed (%s); using local %s", exc, LOCAL_MODEL)
+    return _local(messages, tools)
+
+
+def _stream_completion(url: str, body: dict[str, Any]):  # -> Generator[str, None, dict]
+    """Read one streamed OpenAI-style completion; yields text, returns the message."""
+    content, calls = "", {}
+    with httpx.stream("POST", url, json={**body, "stream": True}, timeout=120) as r:
+        r.raise_for_status()
+        for line in r.iter_lines():
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            choice = (json.loads(data).get("choices") or [{}])[0]
+            delta = choice.get("delta") or choice.get("message") or {}
+            if delta.get("content"):
+                content += delta["content"]
+                yield delta["content"]
+            for tc in delta.get("tool_calls") or []:
+                slot = calls.setdefault(
+                    tc.get("index", len(calls)),
+                    {
+                        "id": "",
+                        "type": "function",
+                        "function": {"name": "", "arguments": ""},
+                    },
+                )
+                fn = tc.get("function") or {}
+                slot["id"] = tc.get("id") or slot["id"]
+                slot["function"]["name"] = (
+                    slot["function"]["name"] or fn.get("name") or ""
+                )
+                slot["function"]["arguments"] += fn.get("arguments") or ""
     return {
         "role": "assistant",
         "content": content,
         "tool_calls": [calls[k] for k in sorted(calls)] or None,
     }
+
+
+def _chat_stream(messages: list[dict[str, Any]]):  # -> Generator[str, None, dict]
+    """Streamed completion with tools: yields text deltas, returns the full
+    message (content + tool_calls). The local model (with the same tools) if
+    the cloud router is down or fails before answering."""
+    if _cloud_ok():
+        body = {
+            "model": CLOUD_MODEL,
+            "messages": messages,
+            "max_tokens": 700,
+            "reasoning_effort": "none",
+            "tools": _tools(),
+        }
+        gen = _stream_completion(f"{OMNIROUTE}/v1/chat/completions", body)
+        started = False
+        try:
+            while True:
+                delta = next(gen)
+                started = True
+                yield delta
+        except StopIteration as stop:
+            return stop.value
+        except Exception as exc:
+            if started:
+                raise
+            _cloud_failed()
+            logger.warning(
+                "Cloud brain stream failed (%s); using local %s", exc, LOCAL_MODEL
+            )
+    return (
+        yield from _stream_completion(
+            f"{LOCAL_URL}/v1/chat/completions", _local_body(messages, tools=True)
+        )
+    )
 
 
 def _run_tool(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:
