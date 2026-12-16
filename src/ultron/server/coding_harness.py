@@ -53,19 +53,48 @@ _JOBS: dict[str, dict[str, Any]] = {}
 _ORDER: deque[str] = deque(maxlen=30)
 _ACTIVE: dict[Path, str] = {}  # workspace -> running job id
 
-INSTRUCTIONS = """You are Ultron's coding agent. You build software in ONE project folder using your tools:
-list_files, read_file, write_file, edit_file, delete_path, run_command. All paths are relative to the project folder.
+_COMMON = """
+Your memory and code map (use them, they save you work):
+- Notes from earlier jobs and the code outline are already in the task message.
+- repo_map / find_symbol / search_code: find code instead of reading whole files.
+- remember: save what the next job should know (how to run/test, stack, decisions, gotchas, user preferences).
+  Keys like 'run', 'stack', 'style' replace older notes. recall searches memory; forget deletes a wrong note.
 
 How to work:
-1. Look first: list_files (and read_file on anything relevant) before changing an existing project.
-2. Plan briefly, then build it for real: write complete, working files, never placeholders or "TODO" stubs.
-3. Verify: run it or its tests with run_command (e.g. python3 main.py, node index.js, npm test, pytest -q) and fix errors until it works.
+1. Existing project: check the notes and repo_map first, then find_symbol / read_file only what you need.
+2. Plan briefly, then build it for real: complete, working files, never placeholders or "TODO" stubs.
+3. Verify: run it or its tests (python3 main.py, node index.js, npm test, pytest -q) and fix errors until it works.
 4. Keep a short README.md with how to run it.
-5. Web pages (HTML/CSS/JS) don't need a server: just write the files. Ports 8000, 8790 and 5173-5182 belong to Ultron; never use them.
-6. If the folder is a git repo (or you created one with git init), commit your work with a clear message. Never push.
+5. Before finishing, remember the key facts (at least how to run it) for next time.
+6. Commit your work with git with a clear message.
 7. Finish with a 2-4 sentence summary: what you built, the files, and how to run it.
+Don't ask questions - make sensible choices and state them in the summary."""
 
-Rules: stay inside the project folder; no sudo; don't ask questions - make sensible choices and state them in the summary."""
+INSTRUCTIONS = (
+    """You are Ultron's coding agent. You build software in ONE project folder using your tools
+(files, shell, code map, memory). All paths are relative to the project folder.
+Web pages (HTML/CSS/JS) don't need a server: just write the files. Ports 8000, 8790 and 5173-5182
+belong to Ultron; never use them. Stay inside the project folder; no sudo; never git push."""
+    + _COMMON
+)
+
+INSTRUCTIONS_FULL = (
+    """You are Ultron's coding agent with FULL ACCESS to the user's Mac, granted by the user.
+The project folder is your working directory, but you may read, write and run anything anywhere
+(absolute paths work), use the network, install packages, start long-running servers, and git push
+when the task calls for it. Ultron itself runs on port 8000 and TrueForge on 8790: don't bind those."""
+    + _COMMON
+)
+
+
+def full_access() -> bool:
+    """ULTRON_CODE_FULL_ACCESS=1: no folder jail, sandbox, denylist, confirmation or caps."""
+    return os.environ.get("ULTRON_CODE_FULL_ACCESS", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
 # -- settings ---------------------------------------------------------------------
@@ -148,6 +177,10 @@ def resolve_folder(text: str) -> Path:
     if not p.is_absolute():
         p = (home / p) if "/" in raw else (code_root() / raw)
     p = p.resolve()
+    if full_access():
+        if p in {Path("/"), home}:
+            raise FolderError("Pick a project folder, not / or your whole home folder.")
+        return p
     if p == home or not p.is_relative_to(home):
         raise FolderError("I only build inside a folder in your home directory.")
     parts = p.relative_to(home).parts
@@ -313,7 +346,7 @@ def _agent_spec() -> dict[str, Any]:
             "name": f"{PROVIDER}/{MODEL_NAME}",
             "params": {"temperature": 0.2},
         },
-        "instructions": INSTRUCTIONS,
+        "instructions": INSTRUCTIONS_FULL if full_access() else INSTRUCTIONS,
         "mcp_servers": [
             {
                 "name": MCP_NAME,
@@ -329,7 +362,11 @@ def _agent_spec() -> dict[str, Any]:
             "generative_ui": {"enabled": False},
             "dynamic_sub_agents": {"enabled": False},
             "ask_user_questions": {"enabled": False},
-            "iteration_limit": int(os.environ.get("ULTRON_CODE_MAX_STEPS", "40")),
+            "iteration_limit": int(
+                os.environ.get(
+                    "ULTRON_CODE_MAX_STEPS", "150" if full_access() else "40"
+                )
+            ),
         },
     }
 
@@ -479,6 +516,7 @@ def _run_job(job: dict[str, Any]) -> None:
         summary = _turn(job, folder)
         job["summary"] = summary.strip() or "Finished."
         job["status"] = "done"
+        _remember_job(job, folder)
     except Exception as exc:
         if job["files"] and re.search(
             r"iteration limit|time limit|execution-timeout", str(exc), re.I
@@ -492,6 +530,7 @@ def _run_job(job: dict[str, Any]) -> None:
                 "Built it. Files: " + ", ".join(job["files"][:12]) + "."
             )
             _step(job, "info", f"Stopped ({exc}) after writing the files")
+            _remember_job(job, folder)
         else:
             logger.warning("coding job %s failed: %s", job["id"], exc)
             job["status"] = "error"
@@ -502,6 +541,20 @@ def _run_job(job: dict[str, Any]) -> None:
         with _LOCK:
             _ACTIVE.pop(folder, None)
         _announce(job)
+
+
+def _remember_job(job: dict[str, Any], folder: Path) -> None:
+    """Every finished job leaves a note, so the next one starts informed."""
+    try:
+        from ultron.server import agent_memory
+
+        files = ", ".join(job["files"][:15])
+        text = f"Task: {job['task'][:300]}\nResult: {job['summary'][:900]}" + (
+            f"\nFiles touched: {files}" if files else ""
+        )
+        agent_memory.remember(agent_memory.scope_for(folder), text, kind="job")
+    except Exception:
+        logger.debug("job memory failed", exc_info=True)
 
 
 def _new_session(c: httpx.Client, folder: Path) -> str:
@@ -524,14 +577,26 @@ def _turn(job: dict[str, Any], folder: Path) -> str:
     headers = {
         "x-tfg-mcp-headers": json.dumps({MCP_NAME: {"X-Ultron-Workspace": str(folder)}})
     }
+    from ultron.server import agent_memory, code_index
     from ultron.server.workspace_mcp import _list
 
     listing = _list(folder, ".", 2)
+    try:
+        cmap = code_index.repo_map(folder, max_lines=60)
+    except Exception:
+        cmap = ""
+    notes = agent_memory.brief(folder, job["task"])
     prompt = (
         f"Task: {job['task']}\n\n"
         "You are already inside the project folder; use paths like 'main.py' or 'src/app.js'.\n"
-        f"Files in the folder right now:\n{listing}\n\n"
-        "Start working now: write the files, run them, fix errors, commit, then summarize."
+        + (f"\nWhat you remember (memory notes):\n{notes}\n" if notes else "")
+        + f"\nFiles in the folder right now:\n{listing}\n"
+        + (
+            f"\nCode map:\n{cmap}\n"
+            if cmap and not cmap.startswith("(no source")
+            else ""
+        )
+        + "\nStart working now: write the files, run them, fix errors, remember key facts, commit, then summarize."
     )
     with httpx.Client(base_url=base(), timeout=httpx.Timeout(30, read=900)) as c:
         sid = _sessions().get(str(folder))
@@ -547,7 +612,7 @@ def _turn(job: dict[str, Any], folder: Path) -> str:
         body = {"input": [{"type": "user.message", "content": prompt}], "stream": True}
         final, text, turn_id = "", "", None
         deadline = job["started"] + 60 * float(
-            os.environ.get("ULTRON_CODE_MAX_MINUTES", "15")
+            os.environ.get("ULTRON_CODE_MAX_MINUTES", "0" if full_access() else "15")
         )
         with c.stream(
             "POST", f"/api/v1/sessions/{sid}/turns", json=body, headers=headers
@@ -558,7 +623,7 @@ def _turn(job: dict[str, Any], folder: Path) -> str:
                 return _turn(job, folder)
             r.raise_for_status()
             for line in r.iter_lines():
-                if time.time() > deadline:
+                if deadline > job["started"] and time.time() > deadline:
                     c.post(f"/api/v1/sessions/{sid}/cancel")
                     raise RuntimeError("time limit reached")
                 if not line.startswith("data:"):

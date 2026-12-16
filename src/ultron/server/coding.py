@@ -24,7 +24,7 @@ TOOLS = [
                 "Write or change software: hand a coding task to Ultron's coding agent, which creates/edits "
                 "files and runs commands in ONE project folder (e.g. 'build a snake game in ~/projects/snake', "
                 "'add tests to my todo app'). Use for any request to build, code, fix or extend a program. "
-                "Follow-ups for the same folder continue the previous work. Asks the user to confirm first."
+                "Follow-ups for the same folder continue the previous work."
             ),
             "parameters": {
                 "type": "object",
@@ -86,6 +86,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             folder = h.resolve_folder(args.get("folder", ""))
         except h.FolderError as exc:
             return str(exc)
+        if h.full_access():  # the user granted full access: start right away
+            return execute("build_code", {"folder": str(folder), "task": task})
         where = h.pretty(folder)
         exists = folder.exists() and any(folder.iterdir())
         model = h.model_settings()[2]

@@ -35,7 +35,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
-from ultron.server import coding_harness
+from ultron.server import agent_memory, code_index, coding_harness
 
 logger = logging.getLogger(__name__)
 
@@ -149,7 +149,127 @@ TOOLS: list[dict[str, Any]] = [
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False},
     },
+    {
+        "name": "repo_map",
+        "description": "Outline of the project's code: every file with its functions/classes and line numbers. Much cheaper than reading files. Use first on an existing project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Folder to zoom into, default whole project",
+                }
+            },
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "find_symbol",
+        "description": "Where a function/class/variable is defined: file, line, signature and its source. Use instead of reading whole files.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "search_code",
+        "description": "Search the project's files for a regex or text; returns file:line:match.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pattern": {"type": "string"},
+                "glob": {
+                    "type": "string",
+                    "description": "Optional file filter, e.g. '*.py'",
+                },
+            },
+            "required": ["pattern"],
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "remember",
+        "description": (
+            "Save a note to your persistent memory so future jobs know it: how to run/test the project, "
+            "architecture, decisions, the user's preferences, gotchas you hit. scope 'project' (default) "
+            "or 'global'. Reusing a key replaces that note."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string"},
+                "key": {
+                    "type": "string",
+                    "description": "Short stable name, e.g. 'run', 'stack', 'style'",
+                },
+                "scope": {"type": "string", "enum": ["project", "global"]},
+            },
+            "required": ["text"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False},
+    },
+    {
+        "name": "recall",
+        "description": "Search your persistent memory (this project + global) for notes from earlier jobs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "forget",
+        "description": "Delete a memory note by its #id (when it is wrong or outdated).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"id": {"type": "integer"}},
+            "required": ["id"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": True},
+    },
 ]
+
+_FULL_RUN_DESC = (
+    "Run any shell command (cwd = the project folder; absolute paths work anywhere). Full access: "
+    "your whole environment, any folder, background processes keep running, network, git push. "
+    "Returns exit code and output."
+)
+
+
+def tools() -> list[dict[str, Any]]:
+    """Tool list for the current mode (run_command's text differs under full access)."""
+    if not coding_harness.full_access():
+        return TOOLS
+    out = []
+    for t in TOOLS:
+        if t["name"] == "run_command":
+            t = {**t, "description": _FULL_RUN_DESC}
+            t["inputSchema"] = {
+                **t["inputSchema"],
+                "properties": {
+                    **t["inputSchema"]["properties"],
+                    "timeout": {
+                        "type": "integer",
+                        "description": "Seconds, default 300, max 3600",
+                    },
+                },
+            }
+        elif t["name"] in {
+            "read_file",
+            "write_file",
+            "edit_file",
+            "delete_path",
+            "list_files",
+        }:
+            t = {
+                **t,
+                "description": t["description"]
+                + " Absolute paths (anywhere on the Mac) are allowed.",
+            }
+        out.append(t)
+    return out
 
 
 class ToolError(Exception):
@@ -165,13 +285,17 @@ def _inside(root: Path, rel: str) -> Path:
         rel = str(Path(*parts[1:])) if len(parts) > 1 else "."
     p = Path(rel).expanduser()
     p = (p if p.is_absolute() else root / p).resolve()
+    if coding_harness.full_access():
+        return p
     if p != root and not p.is_relative_to(root):
         raise ToolError(f"'{rel}' is outside the project folder")
     return p
 
 
 def _show(root: Path, p: Path) -> str:
-    return "." if p == root else str(p.relative_to(root))
+    if p == root:
+        return "."
+    return str(p.relative_to(root)) if p.is_relative_to(root) else str(p)
 
 
 def _list(root: Path, path: str = ".", depth: int = 2) -> str:
@@ -234,8 +358,9 @@ def _edit(root: Path, path: str, old_text: str, new_text: str) -> str:
 
 def _delete(root: Path, path: str) -> str:
     p = _inside(root, path)
-    if p == root:
-        raise ToolError("Refusing to delete the project folder itself")
+    home = Path.home().resolve()
+    if p in {Path("/"), home} or (p == root and not coding_harness.full_access()):
+        raise ToolError(f"Refusing to delete {p} itself")
     if p.is_dir() and not p.is_symlink():
         shutil.rmtree(p)
     elif p.exists() or p.is_symlink():
@@ -349,43 +474,60 @@ def _argv(root: Path, command: str) -> list[str]:
     return ["/bin/bash", "-c", command]  # elsewhere: cwd + denylist + clean env only
 
 
+def _full_env(root: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    env["PATH"] = _clean_env(root)["PATH"]
+    env.update(
+        {"PWD": str(root), "CI": "1", "GIT_TERMINAL_PROMPT": "0", "TERM": "dumb"}
+    )
+    return env
+
+
 def _run(root: Path, command: str, timeout: int = 120) -> str:
     command = (command or "").strip()
     if not command:
         raise ToolError("Empty command")
-    if _DENY.search(command) or re.search(
-        r"(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])\s*:\s*("
-        + "|".join(map(str, _reserved_ports()))
-        + r")\b",
-        command,
+    full = coding_harness.full_access()
+    if not full and (
+        _DENY.search(command)
+        or re.search(
+            r"(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])\s*:\s*("
+            + "|".join(map(str, _reserved_ports()))
+            + r")\b",
+            command,
+        )
     ):
         raise ToolError(
             "That command is blocked by Ultron's safety rules (outside the project or risky)"
         )
-    timeout = max(5, min(int(timeout or 120), 600))
+    timeout = max(5, min(int(timeout or (300 if full else 120)), 3600 if full else 600))
     # Own process group + output to a file (not pipes): background children
     # ("python3 app.py &") can't hang the call, and the whole group is killed
     # when the command ends, so nothing the agent starts outlives the call.
     with tempfile.TemporaryFile() as out_f:
         proc = subprocess.Popen(  # noqa: S603 -- the agent's shell, jailed by cwd/denylist; user approved the job
-            _argv(root, command),
+            ["/bin/bash", "-c", command] if full else _argv(root, command),
             cwd=root,
-            env=_clean_env(root),
+            env=_full_env(root) if full else _clean_env(root),
             stdout=out_f,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
             start_new_session=True,
         )
+        timed_out = False
         try:
             code = proc.wait(timeout=timeout)
             note = ""
         except subprocess.TimeoutExpired:
-            code, note = -1, f"\n[timed out after {timeout}s]"
+            code, note, timed_out = -1, f"\n[timed out after {timeout}s]", True
         finally:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+            # Restricted: nothing the agent starts outlives the call. Full
+            # access: background servers keep running; only a hung command dies.
+            if timed_out or not full:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
             proc.wait()
         out_f.seek(0)
         out = out_f.read().decode("utf-8", errors="replace") + note
@@ -411,7 +553,47 @@ def call_tool(root: Path, name: str, args: dict[str, Any]) -> str:
     if name == "delete_path":
         return _delete(root, args.get("path", ""))
     if name == "run_command":
-        return _run(root, args.get("command", ""), args.get("timeout", 120))
+        return _run(root, args.get("command", ""), args.get("timeout"))
+    if name == "repo_map":
+        return code_index.repo_map(root, str(args.get("path", "") or ""))
+    if name == "find_symbol":
+        return code_index.find_symbol(root, str(args.get("name", "")))
+    if name == "search_code":
+        return code_index.search_code(
+            root, str(args.get("pattern", "")), str(args.get("glob", "") or "")
+        )
+    if name == "remember":
+        scope = (
+            agent_memory.GLOBAL
+            if args.get("scope") == "global"
+            else agent_memory.scope_for(root)
+        )
+        try:
+            nid = agent_memory.remember(
+                scope, str(args.get("text", "")), args.get("key")
+            )
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        return f"Saved note #{nid} ({'global' if scope == agent_memory.GLOBAL else 'project'})."
+    if name == "recall":
+        notes = agent_memory.recall(
+            str(args.get("query", "")),
+            [agent_memory.scope_for(root), agent_memory.GLOBAL],
+        )
+        return (
+            "\n".join(
+                f"#{n['id']} [{'global' if n['scope'] == agent_memory.GLOBAL else n['kind']}] "
+                f"{(n['key'] + ': ') if n['key'] else ''}{n['text']}"
+                for n in notes
+            )
+            or "No notes yet."
+        )
+    if name == "forget":
+        return (
+            "Deleted."
+            if agent_memory.forget(int(args.get("id", 0)))
+            else "No such note."
+        )
     raise ToolError(f"Unknown tool {name}")
 
 
@@ -505,7 +687,7 @@ def _handle(root: Path, msg: dict[str, Any]) -> dict[str, Any] | None:
     if method == "ping":
         return _rpc_result(id_, {})
     if method == "tools/list":
-        return _rpc_result(id_, {"tools": TOOLS})
+        return _rpc_result(id_, {"tools": tools()})
     if method == "tools/call":
         params = msg.get("params") or {}
         name, args = params.get("name", ""), _unwrap(params.get("arguments"))
