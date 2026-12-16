@@ -222,6 +222,36 @@ Then open **http://localhost:5173/ultron**.
 
 ---
 
+### macOS: menu-bar app + ⌥Space popup
+
+A native menu-bar app (no Dock icon) that keeps the Ultron server running in the background and opens a floating quick-ask panel from anywhere, Spotlight-style, even over full-screen apps.
+
+```bash
+macos/build.sh          # builds and installs ~/Applications/Ultron.app, then launches it
+```
+
+- **⌥Space** opens/closes the panel (change it with `ULTRON_HOTKEY=cmd+shift+u` in `.env`). **Esc** or clicking elsewhere hides it.
+- Type, or press **⌘L** / the mic button to talk. Replies stream in; **Approve / Deny** buttons appear for anything that needs a yes.
+- Menu bar icon → **Start at Login**, Restart Server, Show Server Log, Quit.
+- The app reads the repo's `.env` (e.g. `OLLAMA_HOST`) and runs `.venv/bin/ultron serve` on `127.0.0.1` only. Log: `~/.openjarvis/macos-server.log`.
+- On macOS, Ultron's computer control (open/quit apps, volume, media, clipboard, lock/sleep, clicking and typing in other apps, "what's on my screen") uses AppleScript and `screencapture`. Grant **Accessibility**, **Automation** and, for screen reading, **Screen Recording** to Ultron in System Settings → Privacy & Security when macOS asks.
+
+### Coding agent (TrueForge)
+
+Ask Ultron to build software and it does, in a folder you name:
+
+> "Build a snake game in the folder snake" · "Add a high-score table in snake" · "Make a Flask todo API in ~/projects/todo-api"
+
+Ultron asks once ("Go ahead?"), then hands the task to a coding agent running on **[TrueForge](https://github.com/truefoundry/trueforge)** (MIT), the open-source agent harness. TrueForge runs the model ↔ tool loop; Ultron gives it exactly six tools through a local MCP server: list, read, write and edit files, delete, and run commands, **jailed to that one folder**. The agent writes the code, runs it, fixes errors, and commits to git (never pushes). Progress shows live in the popup; follow-ups in the same folder continue the same session.
+
+- **Fully local by default:** it uses the same Ollama model as Ultron's local brain (`OLLAMA_HOST` + `OMNIROUTE_LOCAL_FALLBACK`). No code or prompts leave your machines.
+- Needs Node 22.14+ (TrueForge starts automatically via `npx @truefoundry/trueforge`, on `127.0.0.1:8790`, data in `~/.openjarvis/trueforge/`).
+- Bare folder names go in `~/projects` (`ULTRON_CODE_ROOT`). Only folders inside your home are allowed; hidden/system folders are refused.
+- Want a bigger brain for big jobs? Point it at any OpenAI-compatible endpoint: `ULTRON_CODE_BASE_URL`, `ULTRON_CODE_API_KEY`, `ULTRON_CODE_MODEL`. Step budget: `ULTRON_CODE_MAX_STEPS` (default 40).
+- Safety: per-install bearer token between TrueForge and Ultron, browsers can't call the tool endpoint, every path is resolved (symlinks too) and must stay inside the folder, commands get a scrubbed environment (no API keys), a timeout, and are killed with everything they started when they end. On macOS every command also runs under a kernel-enforced **Seatbelt sandbox** (`sandbox-exec`): writes only inside the project folder (plus tmp and package caches), no reads of `~/.ssh`, `~/.aws`, `~/.openjarvis`, the repo's `.env` or `~/.*.key`, and no connections to Ultron's own local services (so it can't drive Ultron or approve anything). A denylist (`sudo`, `kill`, `git push`, piping downloads into a shell, ...) adds a second layer, and jobs stop after `ULTRON_CODE_MAX_MINUTES` (default 15). Internet access stays on so `npm install`/`pip install` work.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Fix |

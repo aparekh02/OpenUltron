@@ -29,3 +29,7 @@ by the WeSpeaker authors (https://github.com/wenet-e2e/wespeaker), licensed
 under Creative Commons Attribution 4.0
 (https://creativecommons.org/licenses/by/4.0/). It is downloaded at first run
 and used unmodified.
+
+The coding agent runs on TrueForge (https://github.com/truefoundry/trueforge),
+Copyright TrueFoundry, used under the MIT License. TrueForge is not bundled:
+it is downloaded and run as a separate local process via npx.

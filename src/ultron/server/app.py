@@ -485,8 +485,10 @@ def create_app(
     from ultron import ultron_voice
     from ultron.server import app_tracker, assistant_tools
     from ultron.server.ultron_brain import ultron_router
+    from ultron.server.workspace_mcp import workspace_router
 
     app.include_router(ultron_router)
+    app.include_router(workspace_router)  # coding agent's tools (TrueForge -> MCP)
     ultron_voice.warm()  # first spoken reply otherwise waits on scipy's import
     app_tracker.start()  # Windows app-usage sampler (app names only, local DB)
     assistant_tools.start()  # reminders + daily morning brief
