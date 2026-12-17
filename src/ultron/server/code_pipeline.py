@@ -1999,6 +1999,17 @@ def run(job: dict, folder: Path) -> str:
         probs, notes = check(
             folder, the_plan["stack"], the_plan["run"], job, task, examples
         )
+        fixed = auto_fix(folder, _files(folder), probs) + fix_imports(folder, probs)
+        if fixed:  # code-only fixes cost nothing: apply them and look again
+            _step(
+                job,
+                "fix",
+                f"Auto-fixed {', '.join(sorted(set(fixed)))} (no model needed)",
+            )
+            touched.extend(x for x in dict.fromkeys(fixed) if x not in touched)
+            probs, notes = check(
+                folder, the_plan["stack"], the_plan["run"], job, task, examples
+            )
         if not probs:
             _step(job, "check", "All checks passed: " + ", ".join(notes))
             remaining = []
@@ -2009,19 +2020,6 @@ def run(job: dict, folder: Path) -> str:
         if rnd == rounds:
             break
         job["stage"] = "fix"
-        fixed = auto_fix(folder, _files(folder), probs) + fix_imports(folder, probs)
-        if fixed:
-            _step(
-                job,
-                "fix",
-                f"Auto-fixed {', '.join(sorted(set(fixed)))} (no model needed)",
-            )
-            for x in fixed:
-                if x not in touched:
-                    touched.append(x)
-            probs = [p for p in probs if not _AUTO.search(p["message"])]
-            if not probs:
-                continue
         usage = next(
             (
                 p
