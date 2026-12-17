@@ -1271,7 +1271,7 @@ def ultron_popup(request: Request) -> HTMLResponse:
             "Content-Security-Policy": (
                 "default-src 'none'; script-src 'unsafe-inline'; "
                 "style-src 'unsafe-inline'; connect-src 'self'; "
-                "media-src 'self' blob:; img-src 'self' data:; "
+                "media-src 'self' blob:; img-src 'self' data:; font-src data:; "
                 "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
             ),
         },

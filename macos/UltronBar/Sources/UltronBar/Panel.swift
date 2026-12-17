@@ -8,8 +8,8 @@ final class FloatingPanel: NSPanel {
     override var canBecomeMain: Bool { true }
 }
 
-/// The ⌥Space quick-ask panel: native blur behind a transparent web view that
-/// renders the server's /ultron/popup page.
+/// The ⌥Space quick-ask panel: a transparent web view that renders the
+/// server's /ultron/popup page (an opaque retro arcade screen).
 final class PopupController: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     private let panel: FloatingPanel
     private let web: WKWebView
@@ -33,15 +33,10 @@ final class PopupController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         panel.hidesOnDeactivate = false
         panel.animationBehavior = .utilityWindow
 
-        let blur = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
-        blur.material = .hudWindow
-        blur.blendingMode = .behindWindow
-        blur.state = .active
-        blur.appearance = NSAppearance(named: .darkAqua)
+        // Plain transparent host: the page draws its own opaque, pixel-cornered screen.
+        let blur = NSView(frame: NSRect(origin: .zero, size: size))
         blur.wantsLayer = true
-        blur.layer?.cornerRadius = 22
-        blur.layer?.cornerCurve = .continuous
-        blur.layer?.masksToBounds = true
+        blur.layer?.backgroundColor = NSColor.clear.cgColor
         blur.autoresizingMask = [.width, .height]
 
         let config = WKWebViewConfiguration()
@@ -112,12 +107,11 @@ final class PopupController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
 
     private func loadStarting() {
         let html = """
-        <html><body style="margin:0;height:100vh;display:grid;place-items:center;background:transparent;
-        color:rgba(230,235,245,.7);font:12px ui-monospace,Menlo;letter-spacing:.3em">
-        <div style="text-align:center"><div style="width:42px;height:42px;margin:0 auto 18px;border-radius:50%;
-        background:radial-gradient(circle,#ff6a78,#ff2a3d 45%,transparent 70%);box-shadow:0 0 40px #ff2a3d;
-        animation:p 1.4s ease-in-out infinite"></div>STARTING ULTRON…</div>
-        <style>@keyframes p{50%{transform:scale(.8);opacity:.6}}</style></body></html>
+        <html><body style="margin:0;height:100vh;display:grid;place-items:center;background:#07040f;
+        color:#ff2bd6;font:bold 13px ui-monospace,Menlo;letter-spacing:.35em;box-shadow:inset 0 0 0 3px #3a2470">
+        <div style="text-align:center"><div style="width:18px;height:18px;margin:0 auto 18px;background:#ff2bd6;
+        box-shadow:24px 0 #19f6ff,-24px 0 #ffe94a;animation:p .9s steps(2) infinite"></div>INSERT COIN · STARTING</div>
+        <style>@keyframes p{50%{opacity:0}}</style></body></html>
         """
         web.loadHTMLString(html, baseURL: nil)
     }
