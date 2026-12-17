@@ -206,6 +206,9 @@ final class PopupController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
             } else {
                 ws.open(url)
             }
+        case "run":  // a web project: open its page in the default browser
+            let page = url.appendingPathComponent("index.html")
+            if FileManager.default.fileExists(atPath: page.path) { ws.open(page) } else { ws.activateFileViewerSelecting([url]) }
         case "terminal":
             if let t = ws.urlForApplication(withBundleIdentifier: "com.apple.Terminal") {
                 ws.open([url], withApplicationAt: t, configuration: cfg)

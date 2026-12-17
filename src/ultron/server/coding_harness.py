@@ -112,6 +112,13 @@ def ultron_port() -> int:
     return int(os.environ.get("ULTRON_API_PORT", "8000"))
 
 
+def engine() -> str:
+    """'forge' (default): Ultron's plan/write/check/fix pipeline, built for small models.
+    'trueforge': the open-ended TrueForge agent loop (for big models)."""
+    e = os.environ.get("ULTRON_CODE_ENGINE", "forge").strip().lower()
+    return e if e in {"forge", "trueforge"} else "forge"
+
+
 def code_root() -> Path:
     return Path(os.environ.get("ULTRON_CODE_ROOT", "~/projects")).expanduser()
 
@@ -505,15 +512,22 @@ def _run_job(job: dict[str, Any]) -> None:
     folder = Path(job["folder"])
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        _step(job, "info", "Starting the coding harness (TrueForge)")
-        ensure_trueforge()
-        job["status"] = "running"
-        _step(
-            job,
-            "info",
-            f"Model: {job['model']} ({'local' if job['local'] else 'cloud'})",
-        )
-        summary = _turn(job, folder)
+        if engine() == "forge":
+            from ultron.server import code_pipeline
+
+            job["status"] = "running"
+            _step(job, "info", f"Forge engine · model {job['model']} ({'local' if job['local'] else 'cloud'})")
+            summary = code_pipeline.run(job, folder)
+        else:
+            _step(job, "info", "Starting the coding harness (TrueForge)")
+            ensure_trueforge()
+            job["status"] = "running"
+            _step(
+                job,
+                "info",
+                f"Model: {job['model']} ({'local' if job['local'] else 'cloud'})",
+            )
+            summary = _turn(job, folder)
         job["summary"] = summary.strip() or "Finished."
         job["status"] = "done"
         _remember_job(job, folder)

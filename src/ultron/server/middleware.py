@@ -52,10 +52,12 @@ def create_security_middleware() -> Any:
             )
             # media-src blob: lets the UI play synthesized speech, which arrives
             # as a blob URL; default-src alone refused it.
-            response.headers["Content-Security-Policy"] = (
-                "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
-                "media-src 'self' blob:"
-            )
+            # A route that sets its own (stricter) policy keeps it, e.g. the popup.
+            if "content-security-policy" not in response.headers:
+                response.headers["Content-Security-Policy"] = (
+                    "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+                    "media-src 'self' blob:"
+                )
             return response
 
     return SecurityHeadersMiddleware

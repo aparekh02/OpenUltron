@@ -237,13 +237,27 @@ macos/build.sh          # builds and installs ~/Applications/Ultron.app, then la
 - On macOS, Ultron's computer control (open/quit apps, volume, media, clipboard, lock/sleep, clicking and typing in other apps, "what's on my screen") uses AppleScript and `screencapture`. Grant **Accessibility**, **Automation** and, for screen reading, **Screen Recording** to Ultron in System Settings → Privacy & Security when macOS asks.
 - **Files and folders, anywhere on the Mac:** "open my downloads folder", "what's in ~/projects", "read ~/Desktop/notes.txt", "create a file todo.txt on my desktop that says ...", "replace milk with eggs in ...", "rename ... to ...", "copy/move ... to documents", "make a folder called ...", "delete ..." (always to the **Trash**, never `rm`), "show ... in Finder", and Spotlight search by name or contents. Plain commands with a clear path skip the model and run instantly. Without full access, deleting, overwriting, moving and running scripts ask first and secrets files (`.env`, keys, `~/.ssh`) aren't read; with `ULTRON_CODE_FULL_ACCESS=1` everything runs right away. `/`, your home folder and top-level system folders can never be moved or deleted.
 
-### Coding agent (TrueForge)
+### Coding agent (Forge)
 
 Ask Ultron to build software and it does, in a folder you name:
 
 > "Build a snake game in the folder snake" · "Add a high-score table in snake" · "Make a Flask todo API in ~/projects/todo-api"
 
-Ultron asks once ("Go ahead?"), then hands the task to a coding agent running on **[TrueForge](https://github.com/truefoundry/trueforge)** (MIT), the open-source agent harness. TrueForge runs the model ↔ tool loop; Ultron gives it exactly six tools through a local MCP server: list, read, write and edit files, delete, and run commands, **jailed to that one folder**. The agent writes the code, runs it, fixes errors, and commits to git (never pushes). Progress shows live in the popup; follow-ups in the same folder continue the same session.
+By default the work runs on **Forge**, Ultron's own coding engine, built so that small local models produce working projects. Open-ended agent loops ("here are some tools, go") fall apart with a 2-8B model: it loses track, loops, writes half a file and forgets the project. Forge keeps the model on rails and does in code everything that code can do:
+
+1. **Plan:** the model fills in a JSON form, enforced by Ollama's structured output: stack, files and their purposes, the run command, and *example commands that must work*. Code then corrects the plan: stack presets (web = `index.html` + `style.css` + `script.js`), safe paths, and write order (HTML before the JS that uses it).
+2. **Write:** one whole file per call, with exactly the context that file needs (the page's element list when writing its JS, sibling modules when writing Python), sized to the context window. Each file is compiled as soon as it's written and regenerated on the spot if it doesn't compile. Code wrapped in `<script>` tags, or a whole page pasted into `script.js`, is recovered automatically.
+3. **Check:** deterministic, with no model involved:
+   - every file is compiled and the program is run;
+   - the plan's example commands run in a scratch copy;
+   - web pages load in headless Chrome, which clicks and presses keys like a user, catches JS errors, and checks that the canvas draws and that games actually move;
+   - JS may only use element ids that exist in the HTML, `start()`/`init()` functions must be called, functions that are never defined are flagged, and tests run.
+4. **Fix:** problems code can fix are fixed without the model: missing `<link>`/`<script>` tags, misspelled ids, uncalled start functions, and missing imports. Everything else goes back to the model with the exact error, the line, and a hint for common mistakes. The model patches just the broken function and rewrites the whole file only when patches keep failing. If the program works but its interface differs from the example commands, the examples are corrected instead of the code.
+5. **Save:** git commit (never push), plus `.ultron/state.json` in the project: what it is, every request so far with its result, what each file is for, and the passing example commands. The next request in that folder starts from that state, Ultron's memory and the code map, and re-runs the old examples as regression tests. That's how follow-ups keep context.
+
+Progress shows live in the popup (PLAN → WRITE → CHECK → FIX → DONE) with a **▶ Run** button for web projects. `ULTRON_CODE_ENGINE=trueforge` switches to the open-ended **[TrueForge](https://github.com/truefoundry/trueforge)** (MIT) agent loop instead, which suits big models. It gets six tools through a local MCP server (list, read, write and edit files, delete, and run commands), **jailed to that one folder**.
+
+**Model:** Forge makes small models usable, but model size still matters most. Point it at the biggest coding model your hardware runs well with `ULTRON_CODE_MODEL` (for example `qwen2.5-coder:7b` or `qwen3-coder:30b` on the same Ollama host), and tune `ULTRON_CODE_NUM_CTX`, `ULTRON_CODE_MAX_FILES` (default 8) and `ULTRON_CODE_FIX_ROUNDS` (default 4).
 
 - **Fully local by default:** it uses the same Ollama model as Ultron's local brain (`OLLAMA_HOST` + `OMNIROUTE_LOCAL_FALLBACK`). No code or prompts leave your machines.
 - Needs Node 22.14+ (TrueForge starts automatically via `npx @truefoundry/trueforge`, on `127.0.0.1:8790`, data in `~/.openjarvis/trueforge/`).
