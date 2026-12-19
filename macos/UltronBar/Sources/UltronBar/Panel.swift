@@ -63,9 +63,15 @@ final class PopupController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
 
     var isVisible: Bool { panel.isVisible }
 
+    /// Called when a reply or coding job finishes while the panel is closed.
+    var onFinished: (() -> Void)?
+    /// Called whenever the panel is shown (clears the finished marker).
+    var onShown: (() -> Void)?
+
     func toggle() { isVisible ? hide() : show() }
 
     func show() {
+        onShown?()
         if !loaded { load() }
         position()
         panel.alphaValue = 0
@@ -177,6 +183,7 @@ final class PopupController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
               let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         switch type {
         case "hide": hide()
+        case "done": if !isVisible { onFinished?() }
         case "open":
             if let path = body["path"] as? String { openProject(path, app: body["app"] as? String ?? "finder") }
         default: break

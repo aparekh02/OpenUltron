@@ -73,29 +73,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: menu bar
 
-    /// Menu-bar logo: a heavy, tightly set blue "ART" wordmark, drawn as vectors
-    /// so it stays crisp at any scale.
-    static func wordmark() -> NSImage {
-        let text = "ART"
+    /// Menu-bar logo: a heavy white "ART" wordmark with the R turned upside down,
+    /// drawn as vectors so it stays crisp. `dot` adds a white dot at the top right
+    /// (a reply finished while the panel was closed). Space for the dot is always
+    /// reserved, so the menu bar doesn't shift when it appears.
+    static func wordmark(dot: Bool = false) -> NSImage {
         let font = NSFont.systemFont(ofSize: 14, weight: .black)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor(srgbRed: 0.16, green: 0.24, blue: 1.0, alpha: 1),
-            .kern: -0.6,
-        ]
-        let str = NSAttributedString(string: text, attributes: attrs)
-        let bounds = str.boundingRect(with: .zero, options: [.usesLineFragmentOrigin, .usesFontLeading])
-        let size = NSSize(width: ceil(bounds.width) + 2, height: 18)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
+        let letters = ["A", "R", "T"].map { NSAttributedString(string: $0, attributes: attrs) }
+        let kern: CGFloat = -0.6
+        let widths = letters.map { $0.size().width }
+        let textW = widths.reduce(0, +) + kern * CGFloat(letters.count - 1)
+        let dotD: CGFloat = 5
+        let size = NSSize(width: ceil(textW) + 2 + dotD, height: 18)
         let img = NSImage(size: size, flipped: false) { rect in
             // draw(at:) takes the line's bottom-left; the baseline sits |descender| above it.
             // Put the baseline so the capitals are centred vertically.
             let baseline = (rect.height - font.capHeight) / 2
-            str.draw(at: NSPoint(x: 1, y: baseline + font.descender))
+            var x: CGFloat = 1
+            for (i, letter) in letters.enumerated() {
+                if i == 1 {
+                    // the R: rotate 180° about the centre of its cap box
+                    let cx = x + widths[i] / 2, cy = baseline + font.capHeight / 2
+                    NSGraphicsContext.saveGraphicsState()
+                    let t = NSAffineTransform()
+                    t.translateX(by: cx, yBy: cy)
+                    t.rotate(byDegrees: 180)
+                    t.translateX(by: -cx, yBy: -cy)
+                    t.concat()
+                    letter.draw(at: NSPoint(x: x, y: baseline + font.descender))
+                    NSGraphicsContext.restoreGraphicsState()
+                } else {
+                    letter.draw(at: NSPoint(x: x, y: baseline + font.descender))
+                }
+                x += widths[i] + kern
+            }
+            if dot {
+                NSColor.white.setFill()
+                let top = baseline + font.capHeight
+                NSBezierPath(ovalIn: NSRect(x: rect.width - dotD, y: top - dotD + 2, width: dotD, height: dotD)).fill()
+            }
             return true
         }
         img.isTemplate = false
-        img.accessibilityDescription = "Ultron"
+        img.accessibilityDescription = dot ? "Ultron, reply ready" : "Ultron"
         return img
+    }
+
+    /// Shows or clears the "finished" dot on the menu-bar logo.
+    private func setDot(_ on: Bool) {
+        guard let button = status?.button else { return }
+        button.image = Self.wordmark(dot: on)
+        button.setAccessibilityLabel(on ? "Ultron, reply ready" : "Ultron")
     }
 
     private func buildMenu() {
@@ -104,6 +133,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.image = Self.wordmark()
             button.setAccessibilityLabel("Ultron")
         }
+        popup.onFinished = { [weak self] in self?.setDot(true) }
+        popup.onShown = { [weak self] in self?.setDot(false) }
         let menu = NSMenu()
         menu.addItem(item("Ask Ultron    \(Self.pretty(hotkeyText))", #selector(openPopup)))
         menu.addItem(item("Talk to Ultron", #selector(talk)))

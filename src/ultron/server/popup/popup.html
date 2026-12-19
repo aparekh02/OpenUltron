@@ -616,6 +616,7 @@
       line('sys', navigator.onLine === false ? 'No connection' : 'Ultron is not answering. Is the server running?');
       setState('error'); errAt = performance.now();
       setTimeout(() => state === 'error' && setState('idle'), 2500);
+      native({ type: 'done' });
       return;
     } finally {
       type.flush();
@@ -624,6 +625,8 @@
       if (busy === abort) busy = null;
     }
     full = full.trim();
+    // tell the menu-bar app the reply is ready (it shows a dot if the panel is closed)
+    native({ type: 'done' });
     if (!full) { out.remove(); setState('idle'); return; }
     remember('assistant', full);
     if (confirm) confirmBar.classList.add('show');
@@ -791,6 +794,7 @@
       if (!live && !seenDone.has(j.id)) {
         seenDone.add(j.id); store.set('ultron.popup.seenJobs', [...seenDone].slice(-50));
         if (j.status === 'done') line('ultron', `Done building in ${j.folder_short}.`);
+        native({ type: 'done' });
       }
     });
     const running = jobs.some((j) => j.status === 'running' || j.status === 'starting');
