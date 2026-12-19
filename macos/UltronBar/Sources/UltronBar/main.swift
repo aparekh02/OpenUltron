@@ -73,12 +73,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: menu bar
 
+    /// Menu-bar logo: a heavy, tightly set blue "ART" wordmark, drawn as vectors
+    /// so it stays crisp at any scale.
+    static func wordmark() -> NSImage {
+        let text = "ART"
+        let font = NSFont.systemFont(ofSize: 14, weight: .black)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor(srgbRed: 0.16, green: 0.24, blue: 1.0, alpha: 1),
+            .kern: -0.6,
+        ]
+        let str = NSAttributedString(string: text, attributes: attrs)
+        let bounds = str.boundingRect(with: .zero, options: [.usesLineFragmentOrigin, .usesFontLeading])
+        let size = NSSize(width: ceil(bounds.width) + 2, height: 18)
+        let img = NSImage(size: size, flipped: false) { rect in
+            // draw(at:) takes the line's bottom-left; the baseline sits |descender| above it.
+            // Put the baseline so the capitals are centred vertically.
+            let baseline = (rect.height - font.capHeight) / 2
+            str.draw(at: NSPoint(x: 1, y: baseline + font.descender))
+            return true
+        }
+        img.isTemplate = false
+        img.accessibilityDescription = "Ultron"
+        return img
+    }
+
     private func buildMenu() {
-        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = status.button {
-            let img = NSImage(systemSymbolName: "circle.hexagongrid.circle", accessibilityDescription: "Ultron")
-            img?.isTemplate = true
-            button.image = img
+            button.image = Self.wordmark()
+            button.setAccessibilityLabel("Ultron")
         }
         let menu = NSMenu()
         menu.addItem(item("Ask Ultron    \(Self.pretty(hotkeyText))", #selector(openPopup)))
