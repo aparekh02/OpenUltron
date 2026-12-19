@@ -16,17 +16,27 @@ final class PopupController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     private let server: Server
     private var loaded = false
     private var retry: Timer?
-    private let size = NSSize(width: 680, height: 500)
+    /// Panel size: resizable by dragging any edge; the last size is remembered.
+    private static let sizeKey = "UltronPanelSize"
+    private static let minSize = NSSize(width: 560, height: 400)
+    private var size: NSSize = {
+        if let s = UserDefaults.standard.string(forKey: PopupController.sizeKey) {
+            let v = NSSizeFromString(s)
+            if v.width >= PopupController.minSize.width && v.height >= PopupController.minSize.height { return v }
+        }
+        return NSSize(width: 860, height: 640)
+    }()
 
     init(server: Server) {
         self.server = server
         panel = FloatingPanel(
             contentRect: NSRect(origin: .zero, size: size),
-            styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
+            styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView, .resizable],
             backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
+        panel.minSize = PopupController.minSize
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         panel.isMovableByWindowBackground = true
@@ -101,9 +111,16 @@ final class PopupController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
         guard let vf = screen?.visibleFrame else { return }
-        let x = vf.midX - size.width / 2
-        let y = vf.minY + vf.height * 0.62 - size.height / 2
-        panel.setFrame(NSRect(x: x, y: max(vf.minY + 20, y), width: size.width, height: size.height), display: true)
+        let w = min(size.width, vf.width - 40), h = min(size.height, vf.height - 40)
+        let x = vf.midX - w / 2
+        let y = vf.minY + vf.height * 0.58 - h / 2
+        panel.setFrame(NSRect(x: x, y: max(vf.minY + 20, min(y, vf.maxY - h - 20)), width: w, height: h), display: true)
+    }
+
+    // Remember the size after the user drags an edge.
+    func windowDidEndLiveResize(_ notification: Notification) {
+        size = panel.frame.size
+        UserDefaults.standard.set(NSStringFromSize(size), forKey: PopupController.sizeKey)
     }
 
     // Click anywhere else and the panel gets out of the way, like Spotlight.

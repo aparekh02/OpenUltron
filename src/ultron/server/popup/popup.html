@@ -59,6 +59,9 @@
       var(--bg);
     display: grid; grid-template-rows: auto 1fr auto auto auto auto;
   }
+  /* resize grip: the window can be dragged bigger from any edge */
+  .grip { position: absolute; right: 7px; bottom: 7px; width: 3px; height: 3px; z-index: 4; pointer-events: none; background: var(--dim2);
+    box-shadow: -5px 0 var(--dim2), 0 -5px var(--dim2), -10px 0 var(--dim2), -5px -5px var(--dim2), 0 -10px var(--dim2); }
   .scan { position: absolute; inset: 0; pointer-events: none; z-index: 5; background: repeating-linear-gradient(180deg, rgba(0, 0, 0, 0.28) 0 1px, transparent 1px 3px); }
 
   /* power-on: rows pop in, arcade style */
@@ -69,17 +72,17 @@
   .card.booted .screen > :nth-child(n+4) { transition-delay: .2s; }
 
   /* ---- header ------------------------------------------------------------------ */
-  header { display: flex; align-items: center; gap: 18px; padding: 8px 18px 4px 10px; -webkit-app-region: drag; position: relative; z-index: 1; }
-  #orb { width: 150px; height: 150px; display: block; flex: none; image-rendering: pixelated; }
-  .title { display: flex; flex-direction: column; gap: 14px; min-width: 0; flex: 1; }
-  .name { font: 22px/1 var(--px); letter-spacing: .14em; color: var(--ink); text-shadow: 3px 3px 0 var(--acc); white-space: nowrap; }
+  header { display: flex; align-items: center; gap: 12px; padding: 4px 16px 0 8px; -webkit-app-region: drag; position: relative; z-index: 1; }
+  #orb { width: 100px; height: 100px; display: block; flex: none; image-rendering: pixelated; }
+  .title { display: flex; flex-direction: column; gap: 9px; min-width: 0; flex: 1; }
+  .name { font: 14px/1 var(--px); letter-spacing: .14em; color: var(--ink); text-shadow: 2px 2px 0 var(--acc); white-space: nowrap; }
   .name span { display: inline-block; min-width: .9em; }
-  #status { font: 22px/1 var(--vt); letter-spacing: .12em; color: var(--acc); text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 10px; min-height: 22px; }
-  #status i { font-style: normal; font-size: 0; width: 10px; height: 10px; flex: none; background: var(--acc); animation: blink 1.2s steps(1) infinite; }
+  #status { font: 18px/1 var(--vt); letter-spacing: .12em; color: var(--acc); text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 8px; min-height: 18px; }
+  #status i { font-style: normal; font-size: 0; width: 8px; height: 8px; flex: none; background: var(--acc); animation: blink 1.2s steps(1) infinite; }
   body[data-state="thinking"] #status i, body[data-state="tool"] #status i, body[data-state="transcribing"] #status i { animation-duration: .4s; }
   body[data-state="offline"] #status i { animation: none; opacity: .5; }
   @keyframes blink { 50% { opacity: 0; } }
-  .tools { display: flex; gap: 8px; align-self: flex-start; margin-top: 14px; -webkit-app-region: no-drag; }
+  .tools { display: flex; gap: 8px; align-self: flex-start; margin-top: 12px; -webkit-app-region: no-drag; }
 
   /* square arcade buttons */
   .key {
@@ -212,7 +215,7 @@
 <div class="card boot" id="card">
   <div class="screen">
     <header>
-      <canvas id="orb" width="300" height="300"></canvas>
+      <canvas id="orb" width="200" height="200"></canvas>
       <div class="title">
         <div class="name" id="name" aria-label="Ultron"><span>U</span><span>L</span><span>T</span><span>R</span><span>O</span><span>N</span></div>
         <div id="status"><i>●</i> Online</div>
@@ -247,6 +250,7 @@
     </form>
     <div class="keys"><span><kbd>⏎</kbd>Send</span><span><kbd>⌘L</kbd>Talk</span><span><kbd>⌘K</kbd>New</span><span><kbd>Esc</kbd>Close</span></div>
 
+    <div class="grip"></div>
     <div class="scan"></div>
   </div>
 </div>
@@ -785,6 +789,7 @@
     const show = jobs.filter((j) => j.status === 'running' || j.status === 'starting' || now - (j.ended || now) < 600).slice(0, 2);
     const keep = new Set(show.map((j) => j.id));
     for (const [id, c] of jobEls) if (!keep.has(id)) { c.el.remove(); jobEls.delete(id); }
+    const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
     show.forEach((j, i) => {
       let c = jobEls.get(j.id);
       if (!c) { c = buildJob(j); jobEls.set(j.id, c); }
@@ -797,6 +802,8 @@
         native({ type: 'done' });
       }
     });
+    // job cards take space from the transcript: keep the newest message in view
+    if (atEnd) scroll();
     const running = jobs.some((j) => j.status === 'running' || j.status === 'starting');
     clearTimeout(jobTimer);
     jobTimer = setTimeout(pollJobs, running ? 1000 : 8000);
